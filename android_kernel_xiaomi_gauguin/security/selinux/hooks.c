@@ -25,7 +25,6 @@
  */
 
 #include <linux/init.h>
-#include <linux/version.h>
 #include <linux/kd.h>
 #include <linux/kernel.h>
 #include <linux/tracehook.h>
@@ -106,10 +105,8 @@
 
 struct selinux_state selinux_state;
 #ifdef CONFIG_KSU_SUSFS
-#if defined(CONFIG_KSU_SUSFS) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-extern struct selinux_state fake_state;
 extern bool ksu_selinux_hide_running __read_mostly;
-#endif
+extern int my_setprocattr(const char *name, void *value, size_t size);
 #endif // #ifdef CONFIG_KSU_SUSFS
 
 /* SECMARK reference count */
@@ -707,7 +704,8 @@ static int selinux_set_mnt_opts(struct super_block *sb,
 	    !strcmp(sb->s_type->name, "tracefs") ||
 	    !strcmp(sb->s_type->name, "binder") ||
 	    !strcmp(sb->s_type->name, "bpf") ||
-	    !strcmp(sb->s_type->name, "pstore"))
+	    !strcmp(sb->s_type->name, "pstore") ||
+	    !strcmp(sb->s_type->name, "securityfs"))
 		sbsec->flags |= SE_SBGENFS;
 
 	if (!strcmp(sb->s_type->name, "sysfs") ||
@@ -6457,42 +6455,16 @@ abort_change:
 	return error;
 }
 
-#if defined(CONFIG_KSU_SUSFS) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-static int my_setprocattr(const char *name, void *value, size_t size)
+#ifdef CONFIG_KSU_SUSFS
+static int handle_selinux_setprocattr(const char *name, void *value, size_t size)
 {
-	u32 mysid = current_sid(), sid = 0;
-	int error;
-	char *str = value;
-
-	// apply to all app uids
-	if (likely(current_uid().val < 10000 ||
-				!ksu_selinux_hide_running ||
-				strcmp(name, "current")))
-		return selinux_setprocattr(name, value, size);
-
-	error = avc_has_perm(&selinux_state,
-				     mysid, mysid, SECCLASS_PROCESS,
-				     PROCESS__SETCURRENT, NULL);
-
-	if (error)
-		return error;
-
-	/* Obtain a SID for the context, if one was specified. */
-	if (size && str[0] && str[0] != '\n') {
-		if (str[size-1] == '\n') {
-			str[size-1] = 0;
-			size--;
-		}
-
-		error = security_context_to_sid(&fake_state, value, size,
-						&sid, GFP_KERNEL);
-		if (error)
-			return error;
-	}
-
+	if ((likely(!strcmp(name, "current") &&
+				current_uid().val >= 10000 &&
+				ksu_selinux_hide_running)))
+		return my_setprocattr(name, value, size);
 	return selinux_setprocattr(name, value, size);
 }
-#endif // #if defined(CONFIG_KSU_SUSFS) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
+#endif // #ifdef CONFIG_KSU_SUSFS
 
 static int selinux_ismaclabel(const char *name)
 {
@@ -7041,12 +7013,11 @@ static struct security_hook_list selinux_hooks[] __lsm_ro_after_init = {
 	LSM_HOOK_INIT(d_instantiate, selinux_d_instantiate),
 
 	LSM_HOOK_INIT(getprocattr, selinux_getprocattr),
-#if defined(CONFIG_KSU_SUSFS) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-	LSM_HOOK_INIT(setprocattr, my_setprocattr),
+#ifdef CONFIG_KSU_SUSFS
+	LSM_HOOK_INIT(setprocattr, handle_selinux_setprocattr),
 #else
 	LSM_HOOK_INIT(setprocattr, selinux_setprocattr),
-#endif // #if defined(CONFIG_KSU_SUSFS) && LINUX_VERSION_CODE >= KERNEL_VERSION(5, 10, 0)
-
+#endif // #ifdef CONFIG_KSU_SUSFS
 	LSM_HOOK_INIT(ismaclabel, selinux_ismaclabel),
 	LSM_HOOK_INIT(secctx_to_secid, selinux_secctx_to_secid),
 	LSM_HOOK_INIT(release_secctx, selinux_release_secctx),

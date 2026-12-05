@@ -19,14 +19,12 @@
 #include <linux/compat.h>
 #ifdef CONFIG_KSU_SUSFS
 #include <linux/susfs_def.h>
-#include "mount.h"
 #endif
 
 #include <linux/uaccess.h>
 #include <asm/unistd.h>
 
-extern int filename_lookup(int dfd, struct filename *name, unsigned int flags,
-			   struct path *path, struct path *root);
+#include "internal.h"
 
 #ifdef CONFIG_KSU_SUSFS
 extern struct static_key_true ksu_is_init_rc_hook_enabled;
@@ -95,18 +93,17 @@ int vfs_getattr_nosec(const struct path *path, struct kstat *stat,
 	request_mask &= STATX_ALL;
 	query_flags &= KSTAT_QUERY_FLAGS;
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+	/* 4.19 backport: struct kstat has no mnt_id, only the result_mask marker is used */
 	if (susfs_is_current_app_uid()) {
 		bool is_fuse = false;
 		if (susfs_is_inode_sus_kstat(d_backing_inode(path->dentry), &is_fuse)) {
-			if (!is_fuse) {
-				stat->mnt_id = real_mount(path->mnt)->mnt_id;
+			if (!is_fuse)
 				stat->result_mask |= STATX_SUS_KSTAT;
-			}
-			stat->mnt_id = real_mount(path->mnt)->mnt_id;
 			stat->result_mask |= STATX_SUS_KSTAT_FUSE;
 		}
 	}
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
+
 	if (inode->i_op->getattr)
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
 	{
@@ -271,16 +268,8 @@ orig_flow:
 
 	error = vfs_getattr(&path, stat, request_mask, flags);
 #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	if (stat->result_mask & (STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT)) {
-		stat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
-		goto bypass_orig_flow;
-	}
+	stat->result_mask &= ~(STATX_SUS_KSTAT_FUSE | STATX_SUS_KSTAT);
 #endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	stat->mnt_id = real_mount(path.mnt)->mnt_id;
-#ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-bypass_orig_flow:
-#endif // #ifdef CONFIG_KSU_SUSFS_SUS_KSTAT
-	stat->result_mask |= STATX_MNT_ID;
 	path_put(&path);
 	if (retry_estale(error, lookup_flags)) {
 		lookup_flags |= LOOKUP_REVAL;
@@ -340,9 +329,6 @@ SYSCALL_DEFINE2(stat, const char __user *, filename,
 {
 	struct kstat stat;
 	int error;
-#ifdef CONFIG_KSU_SUSFS
-	struct filename *fname = NULL;
-#endif
 
 	error = vfs_stat(filename, &stat);
 	if (error)
